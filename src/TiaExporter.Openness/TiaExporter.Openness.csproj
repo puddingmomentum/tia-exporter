@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TiaExporter.Openness</RootNamespace>
+    <NoWarn>NU1603</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Costura.Fody" Version="6.0.0" PrivateAssets="all" />
+    <PackageReference Include="Fody" Version="6.8.2" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Serilog" Version="3.1.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TiaExporter.Core\TiaExporter.Core.csproj" />
+    <ProjectReference Include="..\TiaExporter.Loader\TiaExporter.Loader.csproj" />
+  </ItemGroup>
+
+  <!-- Reference Siemens.Engineering.dll for compilation only.
+       Private=false prevents copying to output - it's loaded dynamically at runtime.
+       The lib/ copy is used by CI; locally it falls back to the TIA Portal install path. -->
+  <ItemGroup>
+    <Reference Include="Siemens.Engineering" Private="false">
+      <HintPath Condition="Exists('..\..\lib\Siemens.Engineering.dll')">..\..\lib\Siemens.Engineering.dll</HintPath>
+      <HintPath Condition="!Exists('..\..\lib\Siemens.Engineering.dll')">C:\Program Files\Siemens\Automation\Portal V20\PublicAPI\V20\Siemens.Engineering.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

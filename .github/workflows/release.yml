@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.x'
+
+      - name: Restore dependencies
+        run: dotnet restore src\TiaExporter.Cli\TiaExporter.Cli.csproj
+
+      - name: Build
+        run: dotnet build src\TiaExporter.Cli\TiaExporter.Cli.csproj -c Release --no-restore
+
+      - name: Publish
+        run: dotnet publish src\TiaExporter.Cli\TiaExporter.Cli.csproj -c Release -o publish --no-build
+
+      - name: Rename executable
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path publish -Filter "TiaExporter.Cli.exe" -Recurse | Select-Object -First 1
+          if ($exe) {
+            Rename-Item -Path $exe.FullName -NewName "tia-export.exe"
+            Write-Host "Renamed TiaExporter.Cli.exe -> tia-export.exe"
+          } else {
+            Write-Error "TiaExporter.Cli.exe not found in publish directory"
+            exit 1
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tia-export
+          path: publish\tia-export.exe
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: publish\tia-export.exe
+          generate_release_notes: true

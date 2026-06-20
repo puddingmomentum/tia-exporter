@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__context7__resolve-library-id",
+      "Bash(dotnet new sln *)",
+      "Bash(dotnet sln add *)",
+      "Bash(dotnet build *)",
+      "Bash(dotnet test *)",
+      "mcp__distill__auto_optimize",
+      "Bash(dotnet run *)",
+      "Bash(echo \"Exit code: $?\")",
+      "mcp__context7__query-docs",
+      "Bash(dotnet add *)",
+      "Bash(dotnet clean *)",
+      "WebSearch",
+      "mcp__fetch__fetch",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Users\\\\jay\\\\Desktop\\\\tia-exporter\\\\output\\\\C-202501003_APS_FAT\\\\APS_FAT\\\\references\" -Recurse -File | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -TotalCount 5 })",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Users\\\\jay\\\\Desktop\\\\tia-exporter\\\\output\\\\C-202501003_APS_FAT\\\\APS_FAT\\\\watchtables\" -Recurse -File | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -TotalCount 5 })",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Users\\\\jay\\\\Desktop\\\\tia-exporter\\\\output\\\\C-202501003_APS_FAT\\\\APS_FAT\\\\watchtables\" -Recurse -File | ForEach-Object { Write-Host \"=== $\\($_.Name\\) ===\" ; Get-Content $_.FullName })",
+      "PowerShell(dotnet build *)",
+      "PowerShell(dotnet test *)"
+    ]
+  }
+}

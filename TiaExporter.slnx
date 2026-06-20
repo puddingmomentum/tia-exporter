@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TiaExporter.App/TiaExporter.App.csproj" />
+    <Project Path="src/TiaExporter.Cli/TiaExporter.Cli.csproj" />
+    <Project Path="src/TiaExporter.Core/TiaExporter.Core.csproj" />
+    <Project Path="src/TiaExporter.Loader/TiaExporter.Loader.csproj" />
+    <Project Path="src/TiaExporter.Openness/TiaExporter.Openness.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TiaExporter.Tests/TiaExporter.Tests.csproj" />
+  </Folder>
+</Solution>

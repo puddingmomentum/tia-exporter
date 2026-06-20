@@ -1,0 +1,264 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json;
+using Serilog;
+using Siemens.Engineering;
+using Siemens.Engineering.SW;
+using TiaExporter.Core;
+using TiaExporter.Core.Enums;
+using TiaExporter.Core.Exceptions;
+using TiaExporter.Core.Interfaces;
+using TiaExporter.Core.Models;
+using TiaExporter.Openness.Access;
+using CoreExportOptions = TiaExporter.Core.Models.ExportOptions;
+
+namespace TiaExporter.Openness.Exporters;
+
+/// <summary>
+/// Central orchestrator that opens a TIA Portal project, discovers PLCs,
+/// and delegates to sub-exporters for each export type.
+///
+/// The Siemens.Engineering.dll must be loaded (via IPortalAssemblyLoader)
+/// before calling Export. The caller is responsible for initializing the
+/// assembly resolver before invoking this class.
+/// </summary>
+public sealed class ProjectExporter : IProjectExporter
+{
+    private readonly IBlockExporter _blockExporter;
+    private readonly ITagTableExporter _tagTableExporter;
+    private readonly IUdtExporter _udtExporter;
+    private readonly IWatchTableExporter _watchTableExporter;
+    private readonly ICrossReferenceExporter _crossReferenceExporter;
+    private readonly IHardwareExporter _hardwareExporter;
+    private readonly PlcSoftwareHolder _plcHolder;
+    private readonly ProjectHolder _projectHolder;
+
+    public ProjectExporter(
+        IBlockExporter blockExporter,
+        ITagTableExporter tagTableExporter,
+        IUdtExporter udtExporter,
+        IWatchTableExporter watchTableExporter,
+        ICrossReferenceExporter crossReferenceExporter,
+        IHardwareExporter hardwareExporter,
+        PlcSoftwareHolder plcHolder,
+        ProjectHolder projectHolder)
+    {
+        _blockExporter = blockExporter ?? throw new ArgumentNullException(nameof(blockExporter));
+        _tagTableExporter = tagTableExporter ?? throw new ArgumentNullException(nameof(tagTableExporter));
+        _udtExporter = udtExporter ?? throw new ArgumentNullException(nameof(udtExporter));
+        _watchTableExporter = watchTableExporter ?? throw new ArgumentNullException(nameof(watchTableExporter));
+        _crossReferenceExporter = crossReferenceExporter ?? throw new ArgumentNullException(nameof(crossReferenceExporter));
+        _hardwareExporter = hardwareExporter ?? throw new ArgumentNullException(nameof(hardwareExporter));
+        _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
+        _projectHolder = projectHolder ?? throw new ArgumentNullException(nameof(projectHolder));
+    }
+
+    public void Export(ProjectContext project, CoreExportOptions options)
+    {
+        if (project == null) throw new ArgumentNullException(nameof(project));
+        if (options == null) throw new ArgumentNullException(nameof(options));
+
+        // Open TIA Portal project
+        using var opener = new TiaProjectOpener();
+        Project tiaProject;
+        try
+        {
+            tiaProject = opener.OpenProject(
+                project.Project.FilePath,
+                options.PortalMode,
+                options.UmacUser,
+                options.UmacPassword);
+        }
+        catch (ExportException)
+        {
+            throw; // Re-throw ExportException as-is
+        }
+        catch (EngineeringException ex)
+        {
+            throw new ExportException(ExitCodes.ProjectOpenFailed,
+                $"TIA Portal error opening project: {ex.Message}", ex);
+        }
+
+        try
+        {
+            // Set the Project reference for HardwareExporter
+            _projectHolder.Project = tiaProject;
+
+            // Discover PLCs in the project
+            var discoverer = new PlcDiscoverer();
+            var plcs = discoverer.DiscoverPlcs(tiaProject);
+
+            if (plcs.Count == 0)
+            {
+                Log.Warning("No PLC devices found in project {Name}", project.Project.ProjectName);
+            }
+
+            Log.Information("Found {Count} PLC(s) in project {Name}", plcs.Count, project.Project.ProjectName);
+
+            // Create project output directory structure
+            var projectOutputDir = Path.Combine(options.OutputDirectory, project.Project.ProjectName);
+            Directory.CreateDirectory(projectOutputDir);
+
+            var mode = options.ExportMode;
+
+            if (mode.HasFlag(ExportMode.Hardware))
+            {
+                // Export hardware (project-level AML directly in project folder)
+                try
+                {
+                    var hwSw = Stopwatch.StartNew();
+                    var hwContext = new HardwareContext(projectOutputDir);
+                    _hardwareExporter.Export(hwContext, projectOutputDir);
+                    hwSw.Stop();
+                    Log.Information("Hardware export for project {Name} took {Ms}ms", project.Project.ProjectName, hwSw.ElapsedMilliseconds);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Hardware export failed for project {Name}", project.Project.ProjectName);
+                }
+            }
+
+            // Export each PLC
+            foreach (var (plcName, plcSoftware) in plcs)
+            {
+                _plcHolder.PlcSoftware = plcSoftware;
+
+                var plcOutputDir = Path.Combine(projectOutputDir, plcName);
+                Directory.CreateDirectory(plcOutputDir);
+
+                Log.Information("Exporting PLC: {Name}", plcName);
+
+
+                if (mode.HasFlag(ExportMode.Block))
+                {
+                    var blocksDir = Path.Combine(plcOutputDir, "blocks");
+                    Directory.CreateDirectory(blocksDir);
+                    var blockOpts = new BlockExportOptions(
+                        blocksDir,
+                        options.SclFormat,
+                        options.StlFormat,
+                        options.LadFormat,
+                        options.DbFormat,
+                        options.SafetyDbFormat,
+                        options.KeepFolderStructure);
+                    var plcContext = new PlcContext(plcName, plcOutputDir);
+
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        _blockExporter.Export(plcContext, blockOpts);
+                        sw.Stop();
+                        Log.Information("Block export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Block export failed for PLC {Name}", plcName);
+                    }
+                }
+
+                if (mode.HasFlag(ExportMode.Tag))
+                {
+                    var tagDir = Path.Combine(plcOutputDir, "tagtables");
+                    var tagOpts = new TagTableExportOptions(tagDir, options.KeepFolderStructure);
+                    var plcContext = new PlcContext(plcName, plcOutputDir);
+
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        _tagTableExporter.Export(plcContext, tagOpts);
+                        sw.Stop();
+                        Log.Information("Tag table export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Tag table export failed for PLC {Name}", plcName);
+                    }
+                }
+
+                if (mode.HasFlag(ExportMode.Udt))
+                {
+                    var udtDir = Path.Combine(plcOutputDir, "udts");
+                    Directory.CreateDirectory(udtDir);
+                    var udtOpts = new UdtExportOptions(
+                        udtDir,
+                        options.UdtFormat,
+                        options.SafetyUdtFormat,
+                        options.KeepFolderStructure);
+                    var plcContext = new PlcContext(plcName, plcOutputDir);
+
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        _udtExporter.Export(plcContext, udtOpts);
+                        sw.Stop();
+                        Log.Information("UDT export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "UDT export failed for PLC {Name}", plcName);
+                    }
+                }
+
+                if (mode.HasFlag(ExportMode.WatchTable))
+                {
+                    var watchDir = Path.Combine(plcOutputDir, "watchtables");
+                    var watchOpts = new WatchTableExportOptions(watchDir, options.KeepFolderStructure);
+                    var plcContext = new PlcContext(plcName, plcOutputDir);
+
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        _watchTableExporter.Export(plcContext, watchOpts);
+                        sw.Stop();
+                        Log.Information("Watch table export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Watch table export failed for PLC {Name}", plcName);
+                    }
+                }
+
+                if (mode.HasFlag(ExportMode.Reference))
+                {
+                    var refDir = Path.Combine(plcOutputDir, "references");
+                    Directory.CreateDirectory(refDir);
+                    var plcContext = new PlcContext(plcName, plcOutputDir);
+
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        _crossReferenceExporter.Export(plcContext, refDir);
+                        sw.Stop();
+                        Log.Information("Cross reference export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Cross reference export failed for PLC {Name}", plcName);
+                    }
+                }
+            }
+
+            // Write manifest directly in project folder
+            var manifest = new Manifest
+            {
+                ProjectName = project.Project.ProjectName,
+                TiaVersion = $"V{(int)project.Project.Version}",
+                ExportTime = DateTime.UtcNow.ToString("O"),
+                ExporterVersion = "1.0.0",
+                Plcs = plcs.Select(p => p.Name).ToList()
+            };
+            var manifestJson = JsonConvert.SerializeObject(manifest, Formatting.Indented);
+            File.WriteAllText(Path.Combine(projectOutputDir, "manifest.json"), manifestJson);
+
+            Log.Information("Project export completed: {Name}", project.Project.ProjectName);
+        }
+        finally
+        {
+            // Clean up holders
+            _plcHolder.PlcSoftware = null;
+            _projectHolder.Project = null;
+        }
+    }
+}

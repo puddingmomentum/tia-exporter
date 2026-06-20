@@ -1,0 +1,20 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug TIA Exporter CLI",
+            "type": "clr",
+            "request": "launch",
+            "program": "${workspaceFolder}/src/TiaExporter.Cli/bin/Debug/net48/TiaExporter.Cli.exe",
+            "args": [
+                "--indir",
+                "C:\\Users\\jay\\Desktop\\tia-exporter\\data",
+                "--outdir",
+                "C:\\Users\\jay\\Desktop\\tia-exporter\\outpu"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "internalConsoleOptions": "neverOpen"
+        }
+    ]
+}
