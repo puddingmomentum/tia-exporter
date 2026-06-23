@@ -4,5 +4,5 @@ namespace TiaExporter.Core.Interfaces;
 
 public interface IWatchTableExporter
 {
-    void Export(PlcContext plc, WatchTableExportOptions options);
+    ExportResult Export(PlcContext plc, WatchTableExportOptions options);
 }

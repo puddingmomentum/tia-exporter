@@ -4,16 +4,25 @@ namespace TiaExporter.App.Export;
 
 public sealed class DirectoryManager
 {
-    public void PrepareOutputDirectory(string outputDirectory)
+    public void PrepareOutputDirectory(string outputDirectory, IReadOnlyList<string> projectNames, bool incrementalUpdate)
     {
-        if (Directory.Exists(outputDirectory))
+        Directory.CreateDirectory(outputDirectory);
+
+        if (incrementalUpdate)
         {
-            Log.Information("Cleaning output directory: {Directory}", outputDirectory);
-            Directory.Delete(outputDirectory, recursive: true);
+            Log.Information("Incremental update mode: preserving all existing content in {Directory}", outputDirectory);
+            return;
         }
 
-        Directory.CreateDirectory(outputDirectory);
-        Log.Information("Created output directory: {Directory}", outputDirectory);
+        foreach (var projectName in projectNames)
+        {
+            var projectDir = Path.Combine(outputDirectory, projectName);
+            if (Directory.Exists(projectDir))
+            {
+                Log.Information("Removing existing output for project: {Project}", projectName);
+                Directory.Delete(projectDir, recursive: true);
+            }
+        }
     }
 
     public string EnsureSubDirectory(string parent, string subDirectoryName)

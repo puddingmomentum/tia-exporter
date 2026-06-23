@@ -14,13 +14,6 @@ using SiemensExportOptions = Siemens.Engineering.ExportOptions;
 
 namespace TiaExporter.Openness.Exporters;
 
-/// <summary>
-/// Exports PLC watch tables as SimaticML XML files using the TIA Portal Openness API.
-/// Each watch table is exported as a separate .xml file via PlcWatchTable.Export().
-///
-/// When KeepFolderStructure=true: preserves TIA Portal watch table group hierarchy as nested directories.
-/// When KeepFolderStructure=false (default): exports all watch tables flat into the output directory.
-/// </summary>
 public sealed class WatchTableExporter : IWatchTableExporter
 {
     private readonly PlcSoftwareHolder _plcHolder;
@@ -30,7 +23,7 @@ public sealed class WatchTableExporter : IWatchTableExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public void Export(PlcContext plc, WatchTableExportOptions options)
+    public ExportResult Export(PlcContext plc, WatchTableExportOptions options)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available.");
@@ -41,11 +34,12 @@ public sealed class WatchTableExporter : IWatchTableExporter
         Log.Information("Exporting watch tables for PLC {Name}", plc.PlcName);
         Directory.CreateDirectory(options.OutputDirectory);
 
-        var exportedCount = 0;
+        var successCount = 0;
+        var failureCount = 0;
 
         if (options.KeepFolderStructure)
         {
-            ExportWatchTableGroupRecursive(watchGroup, options.OutputDirectory, ref exportedCount);
+            ExportWatchTableGroupRecursive(watchGroup, options.OutputDirectory, ref successCount, ref failureCount);
         }
         else
         {
@@ -63,46 +57,43 @@ public sealed class WatchTableExporter : IWatchTableExporter
                 try
                 {
                     ExportSingleWatchTable(tables[i], options.OutputDirectory);
-                    exportedCount++;
+                    successCount++;
                 }
                 catch (EngineeringException ex)
                 {
+                    failureCount++;
                     Log.Warning(ex, "Failed to export watch table {Name}. Skipping.", tables[i].Name);
                 }
             }
         }
 
-        Log.Information("Watch table export completed for PLC {Name}: {Count} tables exported", plc.PlcName, exportedCount);
+        Log.Information("Watch table export completed for PLC {Name}: {Count} tables exported", plc.PlcName, successCount);
+        return new ExportResult { ExportType = "watchtables", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
-    /// <summary>
-    /// Recursively exports watch tables preserving the TIA Portal group hierarchy as nested directories.
-    /// Uses PlcWatchAndForceTableGroup as root and PlcWatchAndForceTableUserGroup for sub-groups.
-    /// </summary>
-    private void ExportWatchTableGroupRecursive(PlcWatchAndForceTableGroup group, string currentPath, ref int exportedCount)
+    private void ExportWatchTableGroupRecursive(PlcWatchAndForceTableGroup group, string currentPath, ref int successCount, ref int failureCount)
     {
-        // Export watch tables in this group
         foreach (PlcWatchTable watchTable in group.WatchTables)
         {
             try
             {
                 ExportSingleWatchTable(watchTable, currentPath);
-                exportedCount++;
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export watch table {Name}. Skipping.", watchTable.Name);
             }
         }
 
-        // Recurse into sub-groups
         foreach (PlcWatchAndForceTableUserGroup subGroup in group.Groups)
         {
             try
             {
                 var subDir = Path.Combine(currentPath, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportWatchTableUserGroupRecursive(subGroup, subDir, ref exportedCount);
+                ExportWatchTableUserGroupRecursive(subGroup, subDir, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {
@@ -111,34 +102,29 @@ public sealed class WatchTableExporter : IWatchTableExporter
         }
     }
 
-    /// <summary>
-    /// Recursively exports watch tables from user groups (PlcWatchAndForceTableUserGroup),
-    /// which can contain nested user groups.
-    /// </summary>
-    private void ExportWatchTableUserGroupRecursive(PlcWatchAndForceTableUserGroup group, string currentPath, ref int exportedCount)
+    private void ExportWatchTableUserGroupRecursive(PlcWatchAndForceTableUserGroup group, string currentPath, ref int successCount, ref int failureCount)
     {
-        // Export watch tables in this user group
         foreach (PlcWatchTable watchTable in group.WatchTables)
         {
             try
             {
                 ExportSingleWatchTable(watchTable, currentPath);
-                exportedCount++;
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export watch table {Name}. Skipping.", watchTable.Name);
             }
         }
 
-        // Recurse into nested user groups
         foreach (PlcWatchAndForceTableUserGroup subGroup in group.Groups)
         {
             try
             {
                 var subDir = Path.Combine(currentPath, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportWatchTableUserGroupRecursive(subGroup, subDir, ref exportedCount);
+                ExportWatchTableUserGroupRecursive(subGroup, subDir, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {
@@ -147,10 +133,6 @@ public sealed class WatchTableExporter : IWatchTableExporter
         }
     }
 
-    /// <summary>
-    /// Collects all watch tables from the root group and all nested user groups (flat mode).
-    /// All tables will be exported into a single directory.
-    /// </summary>
     private List<PlcWatchTable> CollectAllWatchTables(PlcWatchAndForceTableGroup group)
     {
         var tables = new List<PlcWatchTable>();
@@ -161,9 +143,6 @@ public sealed class WatchTableExporter : IWatchTableExporter
         return tables;
     }
 
-    /// <summary>
-    /// Recursively collects watch tables from a user group and its sub-groups.
-    /// </summary>
     private static void CollectAllWatchTablesFromUserGroup(PlcWatchAndForceTableUserGroup group, List<PlcWatchTable> tables)
     {
         foreach (PlcWatchTable watchTable in group.WatchTables)

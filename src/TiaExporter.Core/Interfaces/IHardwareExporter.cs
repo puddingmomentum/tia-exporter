@@ -4,5 +4,5 @@ namespace TiaExporter.Core.Interfaces;
 
 public interface IHardwareExporter
 {
-    void Export(HardwareContext hardware, string outputDirectory);
+    ExportResult Export(HardwareContext hardware, string outputDirectory);
 }

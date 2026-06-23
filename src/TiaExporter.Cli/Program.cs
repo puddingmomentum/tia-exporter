@@ -1,10 +1,12 @@
 using System.IO;
+using System.Threading;
 using Serilog;
 using TiaExporter.App.Configuration;
 using TiaExporter.App.Export;
 using TiaExporter.Core;
 using TiaExporter.Core.Enums;
 using TiaExporter.Core.Exceptions;
+using TiaExporter.Core.Helpers;
 using TiaExporter.Core.Models;
 using TiaExporter.Cli.Logging;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +21,16 @@ public static class Program
 
         try
         {
+            var cts = new CancellationTokenSource();
+
+            Console.CancelKeyPress += (sender, e) =>
+            {
+                Log.Information("Ctrl+C detected. Cancelling all operations and releasing TIA Portal...");
+                e.Cancel = true;
+                cts.Cancel();
+                ActiveDisposables.DisposeAll();
+            };
+
             var app = new McMaster.Extensions.CommandLineUtils.CommandLineApplication();
             app.HelpOption("-h|--help");
 
@@ -39,6 +51,7 @@ public static class Program
             var umacPasswordOption = app.Option("--umac-password <PASSWORD>", "UMAC local user password", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
             var maxWorkersOption = app.Option("--max-workers <N>", "Maximum number of parallel workers", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
             var projectFilterOption = app.Option("--project-filter <REGEX>", "Regex filter for project names", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
+            var incrementalUpdateOption = app.Option("--incremental-update", "Incremental update mode: don't delete existing output, only overwrite", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
             var exportModeOption = app.Option("--export-mode <MODE>", "Export mode(s): comma-separated (e.g. block,tag) or single value. Options: hardware, block, tag, udt, watchtable, reference, all (default)", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
 
             app.OnExecute(() =>
@@ -55,6 +68,19 @@ public static class Program
                     return ExitCodes.InvalidArguments;
                 }
 
+                // Validate enum options
+                if (!TryParseEnumOption(portalModeOption, "portal-mode", out PortalMode? portalMode)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(sclFormatOption, "scl-format", out SclFormat? sclFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(stlFormatOption, "stl-format", out StlFormat? stlFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(ladFormatOption, "lad-format", out LadFormat? ladFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(dbFormatOption, "db-format", out DbFormat? dbFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(udtFormatOption, "udt-format", out UdtFormat? udtFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(safetyDbFormatOption, "safety-db-format", out SafetyDbFormat? safetyDbFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseEnumOption(safetyUdtFormatOption, "safety-udt-format", out SafetyUdtFormat? safetyUdtFormat)) return ExitCodes.InvalidArguments;
+                if (!TryParseExportModeOption(exportModeOption, out ExportMode? exportMode)) return ExitCodes.InvalidArguments;
+                if (!ValidateLogLevelOption(loglevelOption)) return ExitCodes.InvalidArguments;
+                if (!TryParseIntOption(maxWorkersOption, "max-workers", out int? maxWorkers)) return ExitCodes.InvalidArguments;
+
                 // Reconfigure logging with file sink if specified
                 if (logfileOption.HasValue() || loglevelOption.HasValue())
                 {
@@ -66,20 +92,21 @@ public static class Program
                     InputDirectory = ResolvePath(indirOption.Value()!),
                     OutputDirectory = ResolvePath(outdirOption.Value()!),
                     LogFilePath = logfileOption.HasValue() ? ResolvePath(logfileOption.Value()!) : null,
-                    PortalMode = ParsePortalMode(portalModeOption.Value()),
+                    PortalMode = portalMode ?? PortalMode.WithoutUserInterface,
                     KeepFolderStructure = keepFolderOption.HasValue(),
-                    SclFormat = ParseEnum<SclFormat>(sclFormatOption.Value(), SclFormat.ExternalSource),
-                    StlFormat = ParseEnum<StlFormat>(stlFormatOption.Value(), StlFormat.ExternalSource),
-                    LadFormat = ParseEnum<LadFormat>(ladFormatOption.Value(), LadFormat.SimaticML),
-                    DbFormat = ParseEnum<DbFormat>(dbFormatOption.Value(), DbFormat.ExternalSource),
-                    UdtFormat = ParseEnum<UdtFormat>(udtFormatOption.Value(), UdtFormat.ExternalSource),
-                    SafetyDbFormat = ParseEnum<SafetyDbFormat>(safetyDbFormatOption.Value(), SafetyDbFormat.SimaticML),
-                    SafetyUdtFormat = ParseEnum<SafetyUdtFormat>(safetyUdtFormatOption.Value(), SafetyUdtFormat.SimaticML),
+                    SclFormat = sclFormat ?? SclFormat.ExternalSource,
+                    StlFormat = stlFormat ?? StlFormat.ExternalSource,
+                    LadFormat = ladFormat ?? LadFormat.SimaticML,
+                    DbFormat = dbFormat ?? DbFormat.ExternalSource,
+                    UdtFormat = udtFormat ?? UdtFormat.ExternalSource,
+                    SafetyDbFormat = safetyDbFormat ?? SafetyDbFormat.SimaticML,
+                    SafetyUdtFormat = safetyUdtFormat ?? SafetyUdtFormat.SimaticML,
                     UmacUser = umacUserOption.Value(),
                     UmacPassword = umacPasswordOption.Value(),
-                    MaxWorkers = maxWorkersOption.HasValue() ? int.Parse(maxWorkersOption.Value()!) : null,
+                    MaxWorkers = maxWorkers,
                     ProjectFilter = projectFilterOption.Value(),
-                    ExportMode = ParseExportMode(exportModeOption.Value())
+                    ExportMode = exportMode ?? ExportMode.All,
+                    IncrementalUpdate = incrementalUpdateOption.HasValue()
                 };
 
                 var services = new ServiceCollection();
@@ -87,7 +114,7 @@ public static class Program
                 var serviceProvider = services.BuildServiceProvider();
 
                 var pipeline = serviceProvider.GetRequiredService<ExportPipeline>();
-                return pipeline.Run(options);
+                return pipeline.Run(options, cts.Token);
             });
 
             return app.Execute(args);
@@ -96,6 +123,11 @@ public static class Program
         {
             Log.Error(ex, "Export failed with exit code {ExitCode}", ex.ExitCode);
             return ex.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Information("Export cancelled by user");
+            return ExitCodes.UnexpectedError;
         }
         catch (Exception ex)
         {
@@ -108,45 +140,94 @@ public static class Program
         }
     }
 
-    private static PortalMode ParsePortalMode(string? value)
+    private static bool TryParseEnumOption<T>(
+        McMaster.Extensions.CommandLineUtils.CommandOption option,
+        string name,
+        out T? result) where T : struct, Enum
     {
-        if (string.IsNullOrEmpty(value))
-            return PortalMode.WithoutUserInterface;
+        result = null;
+        if (!option.HasValue())
+            return true;
 
-        return Enum.TryParse<PortalMode>(value, ignoreCase: true, out var mode)
-            ? mode
-            : PortalMode.WithoutUserInterface;
-    }
-
-    private static T ParseEnum<T>(string? value, T defaultValue) where T : struct, Enum
-    {
-        if (string.IsNullOrEmpty(value))
-            return defaultValue;
-
-        return Enum.TryParse<T>(value, ignoreCase: true, out var result)
-            ? result
-            : defaultValue;
-    }
-
-    /// <summary>
-    /// Parses --export-mode supporting comma-separated values, e.g. "block,tag" or "block,tag,udt".
-    /// Also supports single values like "all" or "reference".
-    /// Unrecognized values are ignored. Returns <see cref="ExportMode.All"/> when empty or null.
-    /// </summary>
-    private static ExportMode ParseExportMode(string? value)
-    {
-        if (string.IsNullOrEmpty(value))
-            return ExportMode.All;
-
-        var result = ExportMode.None;
-        foreach (var part in value!.Split(','))
+        if (Enum.TryParse<T>(option.Value(), ignoreCase: true, out var parsed))
         {
-            var trimmed = part.Trim();
-            if (Enum.TryParse<ExportMode>(trimmed, ignoreCase: true, out var mode))
-                result |= mode;
+            result = parsed;
+            return true;
         }
 
-        return result == ExportMode.None ? ExportMode.All : result;
+        Log.Fatal("Invalid value for --{Option}: '{Value}'. Valid values: {ValidValues}",
+            name, option.Value(), string.Join(", ", Enum.GetNames(typeof(T))));
+        return false;
+    }
+
+    private static bool TryParseExportModeOption(
+        McMaster.Extensions.CommandLineUtils.CommandOption option,
+        out ExportMode? result)
+    {
+        result = null;
+        if (!option.HasValue())
+            return true;
+
+        var value = option.Value()!;
+        var mode = ExportMode.None;
+        var parts = value.Split(',');
+
+        foreach (var part in parts)
+        {
+            var trimmed = part.Trim();
+            if (Enum.TryParse<ExportMode>(trimmed, ignoreCase: true, out var parsed))
+            {
+                mode |= parsed;
+            }
+            else
+            {
+                Log.Fatal("Invalid value in --export-mode: '{Value}'. Valid values: {ValidValues}",
+                    trimmed, string.Join(", ", Enum.GetNames(typeof(ExportMode))));
+                return false;
+            }
+        }
+
+        if (mode == ExportMode.None)
+            mode = ExportMode.All;
+
+        result = mode;
+        return true;
+    }
+
+    private static bool ValidateLogLevelOption(
+        McMaster.Extensions.CommandLineUtils.CommandOption option)
+    {
+        if (!option.HasValue())
+            return true;
+
+        var valid = new[] { "debug", "info", "warn", "error", "warning" };
+        var lower = option.Value()!.ToLowerInvariant();
+        if (Array.Exists(valid, v => v == lower))
+            return true;
+
+        Log.Fatal("Invalid value for --loglevel: '{Value}'. Valid values: debug, info, warn, error",
+            option.Value());
+        return false;
+    }
+
+    private static bool TryParseIntOption(
+        McMaster.Extensions.CommandLineUtils.CommandOption option,
+        string name,
+        out int? result)
+    {
+        result = null;
+        if (!option.HasValue())
+            return true;
+
+        if (int.TryParse(option.Value(), out var parsed) && parsed > 0)
+        {
+            result = parsed;
+            return true;
+        }
+
+        Log.Fatal("Invalid value for --{Option}: '{Value}'. Must be a positive integer.",
+            name, option.Value());
+        return false;
     }
 
     /// <summary>

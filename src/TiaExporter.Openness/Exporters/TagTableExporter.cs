@@ -37,7 +37,7 @@ public sealed class TagTableExporter : ITagTableExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public void Export(PlcContext plc, TagTableExportOptions options)
+    public ExportResult Export(PlcContext plc, TagTableExportOptions options)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available.");
@@ -48,11 +48,12 @@ public sealed class TagTableExporter : ITagTableExporter
         Log.Information("Exporting tag tables for PLC {Name}", plc.PlcName);
         Directory.CreateDirectory(options.OutputDirectory);
 
-        var exportedCount = 0;
+        var successCount = 0;
+        var failureCount = 0;
 
         if (options.KeepFolderStructure)
         {
-            ExportTagTableGroup(tagTableGroup, options.OutputDirectory, ref exportedCount);
+            ExportTagTableGroup(tagTableGroup, options.OutputDirectory, ref successCount, ref failureCount);
         }
         else
         {
@@ -70,23 +71,25 @@ public sealed class TagTableExporter : ITagTableExporter
                 try
                 {
                     ExportSingleTagTable(tables[i], options.OutputDirectory);
-                    exportedCount++;
+                    successCount++;
                 }
                 catch (EngineeringException ex)
                 {
+                    failureCount++;
                     Log.Warning(ex, "Failed to export tag table {Name}. Skipping.", tables[i].Name);
                 }
             }
         }
 
-        Log.Information("Tag table export completed for PLC {Name}: {Count} tables exported", plc.PlcName, exportedCount);
+        Log.Information("Tag table export completed for PLC {Name}: {Count} tables exported", plc.PlcName, successCount);
+        return new ExportResult { ExportType = "tags", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     /// <summary>
     /// Exports tag tables from the root PlcTagTableGroup, preserving group hierarchy.
     /// The root group's .Groups returns PlcTagTableUserGroup items.
     /// </summary>
-    private void ExportTagTableGroup(PlcTagTableGroup group, string outputDirectory, ref int exportedCount)
+    private void ExportTagTableGroup(PlcTagTableGroup group, string outputDirectory, ref int successCount, ref int failureCount)
     {
         // Export tables in this group
         foreach (PlcTagTable tagTable in group.TagTables)
@@ -94,10 +97,11 @@ public sealed class TagTableExporter : ITagTableExporter
             try
             {
                 ExportSingleTagTable(tagTable, outputDirectory);
-                exportedCount++;
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export tag table {Name}. Skipping.", tagTable.Name);
             }
         }
@@ -107,16 +111,9 @@ public sealed class TagTableExporter : ITagTableExporter
         {
             try
             {
-                // Skip User_Constants and System_Constants groups
-                // if (IsConstantsGroup(subGroup.Name))
-                // {
-                //     Log.Debug("Skipping constants group: {Name}", subGroup.Name);
-                //     continue;
-                // }
-
                 var subDir = Path.Combine(outputDirectory, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportTagTableUserGroup(subGroup, subDir, ref exportedCount);
+                ExportTagTableUserGroup(subGroup, subDir, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {
@@ -129,7 +126,7 @@ public sealed class TagTableExporter : ITagTableExporter
     /// Recursively exports tag tables from a PlcTagTableUserGroup,
     /// preserving the group hierarchy as nested directories.
     /// </summary>
-    private void ExportTagTableUserGroup(PlcTagTableUserGroup group, string outputDirectory, ref int exportedCount)
+    private void ExportTagTableUserGroup(PlcTagTableUserGroup group, string outputDirectory, ref int successCount, ref int failureCount)
     {
         // Export tables in this user group
         foreach (PlcTagTable tagTable in group.TagTables)
@@ -137,10 +134,11 @@ public sealed class TagTableExporter : ITagTableExporter
             try
             {
                 ExportSingleTagTable(tagTable, outputDirectory);
-                exportedCount++;
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export tag table {Name}. Skipping.", tagTable.Name);
             }
         }
@@ -150,16 +148,9 @@ public sealed class TagTableExporter : ITagTableExporter
         {
             try
             {
-                // // Skip User_Constants and System_Constants groups
-                // if (IsConstantsGroup(subGroup.Name))
-                // {
-                //     Log.Debug("Skipping constants group: {Name}", subGroup.Name);
-                //     continue;
-                // }
-
                 var subDir = Path.Combine(outputDirectory, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportTagTableUserGroup(subGroup, subDir, ref exportedCount);
+                ExportTagTableUserGroup(subGroup, subDir, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {

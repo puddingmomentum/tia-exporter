@@ -1,3 +1,4 @@
+using System.Threading;
 using Serilog;
 using TiaExporter.Core.Enums;
 using TiaExporter.Core.Interfaces;
@@ -21,7 +22,7 @@ public sealed class ExportPipeline
         _directoryManager = directoryManager;
     }
 
-    public int Run(ExportOptions options)
+    public int Run(ExportOptions options, CancellationToken ct = default)
     {
         Log.Information("Starting TIA Exporter");
         Log.Information("Input directory: {Input}", options.InputDirectory);
@@ -48,10 +49,11 @@ public sealed class ExportPipeline
         Log.Information("Found {Count} project(s)", projects.Count);
 
         // Prepare output directory
-        _directoryManager.PrepareOutputDirectory(options.OutputDirectory);
+        var projectNames = projects.Select(p => p.ProjectName).ToArray();
+        _directoryManager.PrepareOutputDirectory(options.OutputDirectory, projectNames, options.IncrementalUpdate);
 
         // Schedule workers
-        var results = _workerScheduler.Schedule(projects, options);
+        var results = _workerScheduler.Schedule(projects, options, ct);
 
         // Report results
         var successCount = results.Count(r => r.Success);

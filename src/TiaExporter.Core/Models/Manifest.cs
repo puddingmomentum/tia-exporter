@@ -9,4 +9,6 @@ public sealed class Manifest
     public string ExportTime { get; set; } = string.Empty;
     public string ExporterVersion { get; set; } = string.Empty;
     public List<string> Plcs { get; set; } = [];
+    public ExportResult? HardwareExport { get; set; }
+    public List<PlcExport> PlcExports { get; set; } = [];
 }

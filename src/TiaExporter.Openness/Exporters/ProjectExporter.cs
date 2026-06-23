@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Newtonsoft.Json;
 using Serilog;
 using Siemens.Engineering;
@@ -9,6 +10,7 @@ using Siemens.Engineering.SW;
 using TiaExporter.Core;
 using TiaExporter.Core.Enums;
 using TiaExporter.Core.Exceptions;
+using TiaExporter.Core.Helpers;
 using TiaExporter.Core.Interfaces;
 using TiaExporter.Core.Models;
 using TiaExporter.Openness.Access;
@@ -55,13 +57,14 @@ public sealed class ProjectExporter : IProjectExporter
         _projectHolder = projectHolder ?? throw new ArgumentNullException(nameof(projectHolder));
     }
 
-    public void Export(ProjectContext project, CoreExportOptions options)
+    public void Export(ProjectContext project, CoreExportOptions options, CancellationToken ct = default)
     {
         if (project == null) throw new ArgumentNullException(nameof(project));
         if (options == null) throw new ArgumentNullException(nameof(options));
 
         // Open TIA Portal project
         using var opener = new TiaProjectOpener();
+        ActiveDisposables.Register(opener);
         Project tiaProject;
         try
         {
@@ -103,24 +106,38 @@ public sealed class ProjectExporter : IProjectExporter
 
             var mode = options.ExportMode;
 
+            var hardwareResult = default(ExportResult);
             if (mode.HasFlag(ExportMode.Hardware))
             {
-                // Export hardware (project-level AML directly in project folder)
+                if (options.IncrementalUpdate)
+                {
+                    var hwFile = Path.Combine(projectOutputDir, "hardware.aml");
+                    if (File.Exists(hwFile))
+                    {
+                        File.Delete(hwFile);
+                        Log.Information("Incremental update: removed existing hardware.aml");
+                    }
+                }
+
                 try
                 {
                     var hwSw = Stopwatch.StartNew();
                     var hwContext = new HardwareContext(projectOutputDir);
-                    _hardwareExporter.Export(hwContext, projectOutputDir);
+                    hardwareResult = _hardwareExporter.Export(hwContext, projectOutputDir);
                     hwSw.Stop();
                     Log.Information("Hardware export for project {Name} took {Ms}ms", project.Project.ProjectName, hwSw.ElapsedMilliseconds);
                 }
                 catch (Exception ex)
                 {
+                    hardwareResult = new ExportResult { ExportType = "hardware", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 };
                     Log.Warning(ex, "Hardware export failed for project {Name}", project.Project.ProjectName);
+                    if (ct.IsCancellationRequested) return;
                 }
             }
 
             // Export each PLC
+            if (ct.IsCancellationRequested) return;
+            var plcExports = new List<PlcExport>();
             foreach (var (plcName, plcSoftware) in plcs)
             {
                 _plcHolder.PlcSoftware = plcSoftware;
@@ -130,10 +147,16 @@ public sealed class ProjectExporter : IProjectExporter
 
                 Log.Information("Exporting PLC: {Name}", plcName);
 
+                var plcExport = new PlcExport { PlcName = plcName };
 
                 if (mode.HasFlag(ExportMode.Block))
                 {
                     var blocksDir = Path.Combine(plcOutputDir, "blocks");
+                    if (options.IncrementalUpdate && Directory.Exists(blocksDir))
+                    {
+                        Directory.Delete(blocksDir, recursive: true);
+                        Log.Information("Incremental update: removed existing blocks for PLC {Name}", plcName);
+                    }
                     Directory.CreateDirectory(blocksDir);
                     var blockOpts = new BlockExportOptions(
                         blocksDir,
@@ -148,38 +171,52 @@ public sealed class ProjectExporter : IProjectExporter
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        _blockExporter.Export(plcContext, blockOpts);
+                        plcExport.Results.Add(_blockExporter.Export(plcContext, blockOpts));
                         sw.Stop();
                         Log.Information("Block export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
                     catch (Exception ex)
                     {
+                        plcExport.Results.Add(new ExportResult { ExportType = "blocks", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "Block export failed for PLC {Name}", plcName);
+                        if (ct.IsCancellationRequested) return;
                     }
                 }
 
                 if (mode.HasFlag(ExportMode.Tag))
                 {
                     var tagDir = Path.Combine(plcOutputDir, "tagtables");
+                    if (options.IncrementalUpdate && Directory.Exists(tagDir))
+                    {
+                        Directory.Delete(tagDir, recursive: true);
+                        Log.Information("Incremental update: removed existing tagtables for PLC {Name}", plcName);
+                    }
                     var tagOpts = new TagTableExportOptions(tagDir, options.KeepFolderStructure);
                     var plcContext = new PlcContext(plcName, plcOutputDir);
 
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        _tagTableExporter.Export(plcContext, tagOpts);
+                        plcExport.Results.Add(_tagTableExporter.Export(plcContext, tagOpts));
                         sw.Stop();
                         Log.Information("Tag table export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
                     catch (Exception ex)
                     {
+                        plcExport.Results.Add(new ExportResult { ExportType = "tags", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "Tag table export failed for PLC {Name}", plcName);
+                        if (ct.IsCancellationRequested) return;
                     }
                 }
 
                 if (mode.HasFlag(ExportMode.Udt))
                 {
                     var udtDir = Path.Combine(plcOutputDir, "udts");
+                    if (options.IncrementalUpdate && Directory.Exists(udtDir))
+                    {
+                        Directory.Delete(udtDir, recursive: true);
+                        Log.Information("Incremental update: removed existing udts for PLC {Name}", plcName);
+                    }
                     Directory.CreateDirectory(udtDir);
                     var udtOpts = new UdtExportOptions(
                         udtDir,
@@ -191,53 +228,71 @@ public sealed class ProjectExporter : IProjectExporter
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        _udtExporter.Export(plcContext, udtOpts);
+                        plcExport.Results.Add(_udtExporter.Export(plcContext, udtOpts));
                         sw.Stop();
                         Log.Information("UDT export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
                     catch (Exception ex)
                     {
+                        plcExport.Results.Add(new ExportResult { ExportType = "udts", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "UDT export failed for PLC {Name}", plcName);
+                        if (ct.IsCancellationRequested) return;
                     }
                 }
 
                 if (mode.HasFlag(ExportMode.WatchTable))
                 {
                     var watchDir = Path.Combine(plcOutputDir, "watchtables");
+                    if (options.IncrementalUpdate && Directory.Exists(watchDir))
+                    {
+                        Directory.Delete(watchDir, recursive: true);
+                        Log.Information("Incremental update: removed existing watchtables for PLC {Name}", plcName);
+                    }
                     var watchOpts = new WatchTableExportOptions(watchDir, options.KeepFolderStructure);
                     var plcContext = new PlcContext(plcName, plcOutputDir);
 
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        _watchTableExporter.Export(plcContext, watchOpts);
+                        plcExport.Results.Add(_watchTableExporter.Export(plcContext, watchOpts));
                         sw.Stop();
                         Log.Information("Watch table export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
                     catch (Exception ex)
                     {
+                        plcExport.Results.Add(new ExportResult { ExportType = "watchtables", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "Watch table export failed for PLC {Name}", plcName);
+                        if (ct.IsCancellationRequested) return;
                     }
                 }
 
                 if (mode.HasFlag(ExportMode.Reference))
                 {
                     var refDir = Path.Combine(plcOutputDir, "references");
+                    if (options.IncrementalUpdate && Directory.Exists(refDir))
+                    {
+                        Directory.Delete(refDir, recursive: true);
+                        Log.Information("Incremental update: removed existing references for PLC {Name}", plcName);
+                    }
                     Directory.CreateDirectory(refDir);
                     var plcContext = new PlcContext(plcName, plcOutputDir);
 
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        _crossReferenceExporter.Export(plcContext, refDir);
+                        plcExport.Results.Add(_crossReferenceExporter.Export(plcContext, refDir));
                         sw.Stop();
                         Log.Information("Cross reference export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
                     catch (Exception ex)
                     {
+                        plcExport.Results.Add(new ExportResult { ExportType = "references", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "Cross reference export failed for PLC {Name}", plcName);
+                        if (ct.IsCancellationRequested) return;
                     }
                 }
+
+                plcExports.Add(plcExport);
             }
 
             // Write manifest directly in project folder
@@ -247,7 +302,9 @@ public sealed class ProjectExporter : IProjectExporter
                 TiaVersion = $"V{(int)project.Project.Version}",
                 ExportTime = DateTime.UtcNow.ToString("O"),
                 ExporterVersion = "1.0.0",
-                Plcs = plcs.Select(p => p.Name).ToList()
+                Plcs = plcs.Select(p => p.Name).ToList(),
+                HardwareExport = hardwareResult,
+                PlcExports = plcExports
             };
             var manifestJson = JsonConvert.SerializeObject(manifest, Formatting.Indented);
             File.WriteAllText(Path.Combine(projectOutputDir, "manifest.json"), manifestJson);

@@ -58,3 +58,9 @@ TestResult.xml
 *.tmp
 Thumbs.db
 .DS_Store
+
+## vscode
+.vscode/
+
+## ai
+.claude/

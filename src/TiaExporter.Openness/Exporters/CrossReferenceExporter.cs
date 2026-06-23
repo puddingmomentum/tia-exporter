@@ -34,7 +34,7 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public void Export(PlcContext plc, string outputDirectory)
+    public ExportResult Export(PlcContext plc, string outputDirectory)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available.");
@@ -54,7 +54,8 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
         // 2. Query cross references from each block/UDT and write individual JSON files
         var totalItems = blocks.Count + types.Count;
         var processedCount = 0;
-        var writtenCount = 0;
+        var successCount = 0;
+        var failureCount = 0;
 
         for (int i = 0; i < blocks.Count; i++)
         {
@@ -65,8 +66,16 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
                 Log.Information("Cross reference for PLC {Name}: {Pct}% ({Current}/{Total})",
                     plc.PlcName, pct, processedCount, totalItems);
 
-            try { writtenCount += ProcessAndWriteBlock(blocks[i], outputDirectory) ? 1 : 0; }
-            catch (Exception ex) { Log.Debug(ex, "Failed to process cross references for block. Skipping."); }
+            try
+            {
+                if (ProcessAndWriteBlock(blocks[i], outputDirectory))
+                    successCount++;
+            }
+            catch (Exception ex)
+            {
+                failureCount++;
+                Log.Debug(ex, "Failed to process cross references for block. Skipping.");
+            }
         }
 
         for (int i = 0; i < types.Count; i++)
@@ -78,12 +87,21 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
                 Log.Information("Cross reference for PLC {Name}: {Pct}% ({Current}/{Total})",
                     plc.PlcName, pct, processedCount, totalItems);
 
-            try { writtenCount += ProcessAndWriteType(types[i], outputDirectory) ? 1 : 0; }
-            catch (Exception ex) { Log.Debug(ex, "Failed to process cross references for type. Skipping."); }
+            try
+            {
+                if (ProcessAndWriteType(types[i], outputDirectory))
+                    successCount++;
+            }
+            catch (Exception ex)
+            {
+                failureCount++;
+                Log.Debug(ex, "Failed to process cross references for type. Skipping.");
+            }
         }
 
         Log.Information("Cross reference export completed for PLC {Name}: {Written} callees written",
-            plc.PlcName, writtenCount);
+            plc.PlcName, successCount);
+        return new ExportResult { ExportType = "references", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     // --- Collect blocks/UDTs (sequential — COM objects must be single-threaded) ---

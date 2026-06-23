@@ -4,5 +4,5 @@ namespace TiaExporter.Core.Interfaces;
 
 public interface IUdtExporter
 {
-    void Export(PlcContext plc, UdtExportOptions options);
+    ExportResult Export(PlcContext plc, UdtExportOptions options);
 }

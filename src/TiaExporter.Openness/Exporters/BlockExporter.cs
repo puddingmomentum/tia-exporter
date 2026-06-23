@@ -40,7 +40,7 @@ public sealed class BlockExporter : IBlockExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public void Export(PlcContext plc, BlockExportOptions options)
+    public ExportResult Export(PlcContext plc, BlockExportOptions options)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available. Ensure ProjectExporter has set the PlcSoftwareHolder.");
@@ -50,29 +50,32 @@ public sealed class BlockExporter : IBlockExporter
 
         Log.Information("Exporting blocks for PLC {Name}", plc.PlcName);
 
+        ExportResult result;
         if (options.KeepFolderStructure)
         {
-            ExportWithFolderStructure(blockGroup, plcSoftware, options);
+            result = ExportWithFolderStructure(blockGroup, plcSoftware, options);
         }
         else
         {
-            ExportWithFlatStructure(blockGroup, plcSoftware, options);
+            result = ExportWithFlatStructure(blockGroup, plcSoftware, options);
         }
 
         Log.Information("Block export completed for PLC {Name}", plc.PlcName);
+        return result;
     }
 
     /// <summary>
     /// Preserve TIA Portal block group hierarchy as nested directories.
     /// </summary>
-    private void ExportWithFolderStructure(PlcBlockGroup blockGroup, PlcSoftware plcSoftware, BlockExportOptions options)
+    private ExportResult ExportWithFolderStructure(PlcBlockGroup blockGroup, PlcSoftware plcSoftware, BlockExportOptions options)
     {
         Directory.CreateDirectory(options.OutputDirectory);
 
         var externalSourceBlocks = new List<(PlcBlock Block, BlockCategory Category, string OutputDir)>();
-        var exportedCount = 0;
+        var successCount = 0;
+        var failureCount = 0;
 
-        ExportBlockGroupRecursive(blockGroup, options.OutputDirectory, options, externalSourceBlocks, ref exportedCount);
+        ExportBlockGroupRecursive(blockGroup, options.OutputDirectory, options, externalSourceBlocks, ref successCount, ref failureCount);
 
         // Batch export ExternalSource format
         if (externalSourceBlocks.Count > 0)
@@ -80,7 +83,8 @@ public sealed class BlockExporter : IBlockExporter
             ExportBlocksAsExternalSource(plcSoftware, externalSourceBlocks);
         }
 
-        Log.Information("Exported {Count} block(s) for PLC {Name} (folder structure preserved)", exportedCount, plcSoftware.Name);
+        Log.Information("Exported {Count} block(s) for PLC {Name} (folder structure preserved)", successCount, plcSoftware.Name);
+        return new ExportResult { ExportType = "blocks", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     private void ExportBlockGroupRecursive(
@@ -88,7 +92,8 @@ public sealed class BlockExporter : IBlockExporter
         string currentPath,
         BlockExportOptions options,
         List<(PlcBlock Block, BlockCategory Category, string OutputDir)> externalSourceBlocks,
-        ref int exportedCount)
+        ref int successCount,
+        ref int failureCount)
     {
         // Export blocks in this group
         foreach (PlcBlock block in group.Blocks)
@@ -108,26 +113,28 @@ public sealed class BlockExporter : IBlockExporter
                 {
                     case ExportFormat.SimaticML:
                         ExportAsSimaticML(block, currentPath);
-                        exportedCount++;
+                        successCount++;
                         break;
 
                     case ExportFormat.ExternalSource:
                         externalSourceBlocks.Add((block, category, currentPath));
-                        exportedCount++;
+                        successCount++;
                         break;
 
                     case ExportFormat.SimaticSD:
                         ExportAsSimaticSD(block, currentPath);
-                        exportedCount++;
+                        successCount++;
                         break;
                 }
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export block {Name}. Skipping.", block.Name);
             }
             catch (Exception ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Unexpected error exporting block {Name}. Skipping.", block.Name);
             }
         }
@@ -139,7 +146,7 @@ public sealed class BlockExporter : IBlockExporter
             {
                 var subDir = Path.Combine(currentPath, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportBlockGroupRecursive(subGroup, subDir, options, externalSourceBlocks, ref exportedCount);
+                ExportBlockGroupRecursive(subGroup, subDir, options, externalSourceBlocks, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {
@@ -151,7 +158,7 @@ public sealed class BlockExporter : IBlockExporter
     /// <summary>
     /// Flat structure: sort blocks into type-based directories.
     /// </summary>
-    private void ExportWithFlatStructure(PlcBlockGroup blockGroup, PlcSoftware plcSoftware, BlockExportOptions options)
+    private ExportResult ExportWithFlatStructure(PlcBlockGroup blockGroup, PlcSoftware plcSoftware, BlockExportOptions options)
     {
         var subdirs = new[] { "Organization_Block", "Function_Block", "Function", "Data_Block" };
         foreach (var dir in subdirs)
@@ -163,6 +170,8 @@ public sealed class BlockExporter : IBlockExporter
         Log.Information("Found {Count} block(s) in PLC {Name}", blocks.Count, plcSoftware.Name);
 
         var externalSourceBlocks = new List<(PlcBlock Block, BlockCategory Category, string OutputDir)>();
+        var successCount = 0;
+        var failureCount = 0;
 
         for (int i = 0; i < blocks.Count; i++)
         {
@@ -200,13 +209,17 @@ public sealed class BlockExporter : IBlockExporter
                         ExportAsSimaticSD(block, outputDir);
                         break;
                 }
+
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export block {Name}. Skipping.", block.Name);
             }
             catch (Exception ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Unexpected error exporting block {Name}. Skipping.", block.Name);
             }
         }
@@ -216,6 +229,8 @@ public sealed class BlockExporter : IBlockExporter
         {
             ExportBlocksAsExternalSource(plcSoftware, externalSourceBlocks);
         }
+
+        return new ExportResult { ExportType = "blocks", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     /// <summary>

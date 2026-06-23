@@ -24,7 +24,7 @@ public sealed class HardwareExporter : IHardwareExporter
         _projectHolder = projectHolder ?? throw new ArgumentNullException(nameof(projectHolder));
     }
 
-    public void Export(HardwareContext hardware, string outputDirectory)
+    public ExportResult Export(HardwareContext hardware, string outputDirectory)
     {
         if (_projectHolder.Project == null)
             throw new InvalidOperationException("No TIA Project is open. Call ProjectExporter.Export first.");
@@ -40,7 +40,7 @@ public sealed class HardwareExporter : IHardwareExporter
             {
                 Log.Warning("CaxProvider service not available for project {Name}. " +
                             "Skipping hardware export.", project.Name);
-                return;
+                return new ExportResult { ExportType = "hardware", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 0 };
             }
 
             var projectFilePath = Path.Combine(outputDirectory, "hardware.aml");
@@ -54,6 +54,7 @@ public sealed class HardwareExporter : IHardwareExporter
             }
 
             Log.Information("Hardware export completed to {Directory}", outputDirectory);
+            return new ExportResult { ExportType = "hardware", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 1, FailureCount = result?.ErrorCount ?? 0 };
         }
         catch (EngineeringException ex)
         {

@@ -23,4 +23,5 @@ public sealed class ExportOptions
     public string? UmacPassword { get; set; }
     public int? MaxWorkers { get; set; }
     public string? ProjectFilter { get; set; }
+    public bool IncrementalUpdate { get; set; }
 }

@@ -35,7 +35,7 @@ public sealed class UdtExporter : IUdtExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public void Export(PlcContext plc, UdtExportOptions options)
+    public ExportResult Export(PlcContext plc, UdtExportOptions options)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available.");
@@ -45,30 +45,33 @@ public sealed class UdtExporter : IUdtExporter
 
         Log.Information("Exporting UDTs for PLC {Name}", plc.PlcName);
 
+        ExportResult result;
         if (options.KeepFolderStructure)
         {
-            ExportWithFolderStructure(typeGroup, plcSoftware, options);
+            result = ExportWithFolderStructure(typeGroup, plcSoftware, options);
         }
         else
         {
-            ExportWithFlatStructure(typeGroup, plcSoftware, options);
+            result = ExportWithFlatStructure(typeGroup, plcSoftware, options);
         }
 
         Log.Information("UDT export completed for PLC {Name}", plc.PlcName);
+        return result;
     }
 
     /// <summary>
     /// Preserve TIA Portal type group hierarchy as nested directories.
     /// Safety detection still determines export format but NOT directory path.
     /// </summary>
-    private void ExportWithFolderStructure(PlcTypeGroup typeGroup, PlcSoftware plcSoftware, UdtExportOptions options)
+    private ExportResult ExportWithFolderStructure(PlcTypeGroup typeGroup, PlcSoftware plcSoftware, UdtExportOptions options)
     {
         Directory.CreateDirectory(options.OutputDirectory);
 
         var externalSourceTypes = new List<(PlcType Type, bool IsSafety, string OutputDir)>();
-        var exportedCount = 0;
+        var successCount = 0;
+        var failureCount = 0;
 
-        ExportTypeGroupRecursive(typeGroup, options.OutputDirectory, options, plcSoftware, externalSourceTypes, ref exportedCount);
+        ExportTypeGroupRecursive(typeGroup, options.OutputDirectory, options, plcSoftware, externalSourceTypes, ref successCount, ref failureCount);
 
         // Batch export ExternalSource format
         if (externalSourceTypes.Count > 0)
@@ -76,7 +79,8 @@ public sealed class UdtExporter : IUdtExporter
             ExportTypesAsExternalSource(plcSoftware, externalSourceTypes);
         }
 
-        Log.Information("Exported {Count} UDT(s) for PLC {Name} (folder structure preserved)", exportedCount, plcSoftware.Name);
+        Log.Information("Exported {Count} UDT(s) for PLC {Name} (folder structure preserved)", successCount, plcSoftware.Name);
+        return new ExportResult { ExportType = "udts", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     private void ExportTypeGroupRecursive(
@@ -85,7 +89,8 @@ public sealed class UdtExporter : IUdtExporter
         UdtExportOptions options,
         PlcSoftware plcSoftware,
         List<(PlcType Type, bool IsSafety, string OutputDir)> externalSourceTypes,
-        ref int exportedCount)
+        ref int successCount,
+        ref int failureCount)
     {
         foreach (PlcType plcType in group.Types)
         {
@@ -102,22 +107,23 @@ public sealed class UdtExporter : IUdtExporter
                 {
                     case ExportFormat.SimaticML:
                         ExportAsSimaticML(plcType, currentPath);
-                        exportedCount++;
+                        successCount++;
                         break;
 
                     case ExportFormat.ExternalSource:
                         externalSourceTypes.Add((plcType, isSafety, currentPath));
-                        exportedCount++;
+                        successCount++;
                         break;
 
                     case ExportFormat.SimaticSD:
                         ExportAsSimaticSD(plcType, currentPath);
-                        exportedCount++;
+                        successCount++;
                         break;
                 }
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export type {Name}. Skipping.", plcType.Name);
             }
         }
@@ -128,7 +134,7 @@ public sealed class UdtExporter : IUdtExporter
             {
                 var subDir = Path.Combine(currentPath, FileNameSanitizer.Sanitize(subGroup.Name));
                 Directory.CreateDirectory(subDir);
-                ExportTypeGroupRecursive(subGroup, subDir, options, plcSoftware, externalSourceTypes, ref exportedCount);
+                ExportTypeGroupRecursive(subGroup, subDir, options, plcSoftware, externalSourceTypes, ref successCount, ref failureCount);
             }
             catch (EngineeringException ex)
             {
@@ -142,7 +148,7 @@ public sealed class UdtExporter : IUdtExporter
     /// Safety detection determines export format (SimaticML vs ExternalSource vs SimaticSD)
     /// but all files go flat into the same directory.
     /// </summary>
-    private void ExportWithFlatStructure(PlcTypeGroup typeGroup, PlcSoftware plcSoftware, UdtExportOptions options)
+    private ExportResult ExportWithFlatStructure(PlcTypeGroup typeGroup, PlcSoftware plcSoftware, UdtExportOptions options)
     {
         Directory.CreateDirectory(options.OutputDirectory);
 
@@ -151,6 +157,8 @@ public sealed class UdtExporter : IUdtExporter
         Log.Information("Found {Count} data type(s) in PLC {Name}", types.Count, plcSoftware.Name);
 
         var externalSourceTypes = new List<(PlcType Type, bool IsSafety, string OutputDir)>();
+        var successCount = 0;
+        var failureCount = 0;
 
         for (int i = 0; i < types.Count; i++)
         {
@@ -182,9 +190,12 @@ public sealed class UdtExporter : IUdtExporter
                         ExportAsSimaticSD(plcType, options.OutputDirectory);
                         break;
                 }
+
+                successCount++;
             }
             catch (EngineeringException ex)
             {
+                failureCount++;
                 Log.Warning(ex, "Failed to export type {Name}. Skipping.", plcType.Name);
             }
         }
@@ -194,6 +205,8 @@ public sealed class UdtExporter : IUdtExporter
         {
             ExportTypesAsExternalSource(plcSoftware, externalSourceTypes);
         }
+
+        return new ExportResult { ExportType = "udts", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = successCount, FailureCount = failureCount };
     }
 
     private bool IsSafetyType(PlcType plcType)

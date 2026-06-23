@@ -4,5 +4,5 @@ namespace TiaExporter.Core.Interfaces;
 
 public interface ITagTableExporter
 {
-    void Export(PlcContext plc, TagTableExportOptions options);
+    ExportResult Export(PlcContext plc, TagTableExportOptions options);
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Serilog;
 using TiaExporter.Core;
@@ -29,23 +30,38 @@ public sealed class WorkerScheduler : IWorkerScheduler
 
     public IReadOnlyList<WorkerOutput> Schedule(
         IReadOnlyList<ProjectInfo> projects,
-        ExportOptions options)
+        ExportOptions options,
+        CancellationToken ct = default)
     {
         var maxWorkers = CalculateWorkerCount(projects.Count, options.MaxWorkers);
         Log.Information("Using {WorkerCount} worker(s) for {ProjectCount} project(s)", maxWorkers, projects.Count);
 
         var results = new List<WorkerOutput>();
 
-        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = maxWorkers };
-
-        Parallel.ForEach(projects, parallelOptions, project =>
+        var parallelOptions = new ParallelOptions
         {
-            var output = ExecuteWorker(project, options);
-            lock (results)
+            MaxDegreeOfParallelism = maxWorkers,
+            CancellationToken = ct
+        };
+
+        try
+        {
+            Parallel.ForEach(projects, parallelOptions, project =>
             {
-                results.Add(output);
-            }
-        });
+                ct.ThrowIfCancellationRequested();
+
+                var output = ExecuteWorker(project, options, ct);
+                lock (results)
+                {
+                    results.Add(output);
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Information("Export cancelled by user. Processed {Count} of {Total} project(s).",
+                results.Count, projects.Count);
+        }
 
         return results;
     }
@@ -65,7 +81,7 @@ public sealed class WorkerScheduler : IWorkerScheduler
         return Math.Max(calculated, 1);
     }
 
-    private WorkerOutput ExecuteWorker(ProjectInfo projectInfo, ExportOptions options)
+    private WorkerOutput ExecuteWorker(ProjectInfo projectInfo, ExportOptions options, CancellationToken ct = default)
     {
         var stopwatch = Stopwatch.StartNew();
 
@@ -85,7 +101,7 @@ public sealed class WorkerScheduler : IWorkerScheduler
             var context = new ProjectContext(projectInfo, options);
 
             // Execute the export
-            _projectExporter.Export(context, options);
+            _projectExporter.Export(context, options, ct);
 
             stopwatch.Stop();
             return new WorkerOutput
