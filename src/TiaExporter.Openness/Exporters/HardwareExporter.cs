@@ -8,6 +8,7 @@ using TiaExporter.Core.Exceptions;
 using TiaExporter.Core.Interfaces;
 using TiaExporter.Core.Models;
 using TiaExporter.Openness.Access;
+using TiaExporter.Openness.Helpers;
 
 namespace TiaExporter.Openness.Exporters;
 
@@ -50,7 +51,7 @@ public sealed class HardwareExporter : IHardwareExporter
 
             if (result != null)
             {
-                LogHardwareExportResult(result, "project");
+                LogHardwareExportResult(result, "project", projectFilePath);
             }
 
             Log.Information("Hardware export completed to {Directory}", outputDirectory);
@@ -64,20 +65,21 @@ public sealed class HardwareExporter : IHardwareExporter
         }
     }
 
-    private static void LogHardwareExportResult(TransferResult result, string targetName)
+    private static void LogHardwareExportResult(TransferResult result, string targetName, string exportFilePath)
     {
         Log.Information("Hardware export result for {Target}: State={State}, Errors={ErrorCount}, Warnings={WarningCount}",
             targetName, result.State, result.ErrorCount, result.WarningCount);
 
-        if (result.WarningCount > 0 || result.ErrorCount > 0)
+        // The real cause of an error sits in TIA's nested messages, not in its summary lines
+        ResultMessageLogger.LogTransferResult(result, "Hardware export");
+
+        // TIA writes a CAx log next to the exported file
+        var directory = Path.GetDirectoryName(exportFilePath);
+        if (directory != null && Directory.Exists(directory))
         {
-            foreach (var message in result.Messages)
-            {
-                if (result.ErrorCount > 0)
-                    Log.Error("Hardware export: {Message}", message.Message);
-                else
-                    Log.Warning("Hardware export: {Message}", message.Message);
-            }
+            var baseName = Path.GetFileNameWithoutExtension(exportFilePath);
+            foreach (var logFile in Directory.GetFiles(directory, baseName + "*.log"))
+                Log.Information("Hardware export: CAx log written to {Path}", logFile);
         }
     }
 }

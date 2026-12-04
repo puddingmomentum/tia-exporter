@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
@@ -9,6 +10,7 @@ using Siemens.Engineering.CrossReference;
 using Siemens.Engineering.SW;
 using Siemens.Engineering.SW.Blocks;
 using Siemens.Engineering.SW.Types;
+using TiaExporter.Core.Helpers;
 using TiaExporter.Core.Interfaces;
 using TiaExporter.Core.Models;
 using TiaExporter.Openness.Access;
@@ -34,7 +36,17 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
     }
 
-    public ExportResult Export(PlcContext plc, string outputDirectory)
+    /// <summary>
+    /// Items that take at least this long to cross-reference are logged at Information level.
+    /// </summary>
+    private static readonly TimeSpan SlowItemThreshold = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Number of slowest items listed at the end of each PLC's cross reference export.
+    /// </summary>
+    private const int SlowestItemCount = 5;
+
+    public ExportResult Export(PlcContext plc, string outputDirectory, NameFilter? skipFilter = null)
     {
         if (_plcHolder.PlcSoftware == null)
             throw new InvalidOperationException("No PlcSoftware available.");
@@ -51,13 +63,29 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
         Log.Information("Collecting {BlockCount} blocks and {TypeCount} UDTs for cross reference",
             blocks.Count, types.Count);
 
+        // Leave out blocks/UDTs matching --reference-skip
+        if (skipFilter != null)
+        {
+            var skippedBlocks = blocks.RemoveAll(b => skipFilter.IsMatch(SafeGetString(() => b.Name)));
+            var skippedTypes = types.RemoveAll(t => skipFilter.IsMatch(SafeGetString(() => t.Name)));
+            Log.Information("Cross references skipped for PLC {Name}: {BlockCount} blocks and {TypeCount} UDTs match '{Pattern}'",
+                plc.PlcName, skippedBlocks, skippedTypes, skipFilter.Pattern);
+        }
+
         // 2. Query cross references from each block/UDT and write individual JSON files
-        var totalItems = blocks.Count + types.Count;
+        var items = blocks
+            .Select(b => (Name: SafeGetString(() => b.Name), Kind: "block", Process: (Func<bool>)(() => ProcessAndWriteBlock(b, outputDirectory))))
+            .Concat(types
+                .Select(t => (Name: SafeGetString(() => t.Name), Kind: "type", Process: (Func<bool>)(() => ProcessAndWriteType(t, outputDirectory)))))
+            .ToList();
+
+        var totalItems = items.Count;
         var processedCount = 0;
         var successCount = 0;
         var failureCount = 0;
+        var durations = new List<(string Name, TimeSpan Duration)>();
 
-        for (int i = 0; i < blocks.Count; i++)
+        foreach (var item in items)
         {
             processedCount++;
             var pct = processedCount * 100 / totalItems;
@@ -66,37 +94,35 @@ public sealed class CrossReferenceExporter : ICrossReferenceExporter
                 Log.Information("Cross reference for PLC {Name}: {Pct}% ({Current}/{Total})",
                     plc.PlcName, pct, processedCount, totalItems);
 
+            var name = item.Name ?? "<unknown>";
+            var sw = Stopwatch.StartNew();
             try
             {
-                if (ProcessAndWriteBlock(blocks[i], outputDirectory))
+                if (item.Process())
                     successCount++;
             }
             catch (Exception ex)
             {
                 failureCount++;
-                Log.Debug(ex, "Failed to process cross references for block. Skipping.");
+                Log.Debug(ex, "Failed to process cross references for {Kind} {Name}. Skipping.", item.Kind, name);
             }
+            sw.Stop();
+
+            durations.Add((name, sw.Elapsed));
+            if (sw.Elapsed >= SlowItemThreshold)
+                Log.Information("Cross reference for {Kind} {Name} took {Seconds:F1} s", item.Kind, name, sw.Elapsed.TotalSeconds);
+            else
+                Log.Debug("Cross reference for {Kind} {Name} took {Seconds:F1} s", item.Kind, name, sw.Elapsed.TotalSeconds);
         }
 
-        for (int i = 0; i < types.Count; i++)
+        if (durations.Count > 0)
         {
-            processedCount++;
-            var pct = processedCount * 100 / totalItems;
-            var lastPct = (processedCount - 1) * 100 / totalItems;
-            if (pct / 10 > lastPct / 10)
-                Log.Information("Cross reference for PLC {Name}: {Pct}% ({Current}/{Total})",
-                    plc.PlcName, pct, processedCount, totalItems);
-
-            try
-            {
-                if (ProcessAndWriteType(types[i], outputDirectory))
-                    successCount++;
-            }
-            catch (Exception ex)
-            {
-                failureCount++;
-                Log.Debug(ex, "Failed to process cross references for type. Skipping.");
-            }
+            var slowest = durations
+                .OrderByDescending(d => d.Duration)
+                .Take(SlowestItemCount)
+                .Select(d => $"{d.Name} ({d.Duration.TotalSeconds:F1} s)");
+            Log.Information("Slowest cross references for PLC {Name}: {Slowest}",
+                plc.PlcName, string.Join(", ", slowest));
         }
 
         Log.Information("Cross reference export completed for PLC {Name}: {Written} callees written",

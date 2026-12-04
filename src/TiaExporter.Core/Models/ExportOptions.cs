@@ -24,4 +24,23 @@ public sealed class ExportOptions
     public int? MaxWorkers { get; set; }
     public string? ProjectFilter { get; set; }
     public bool IncrementalUpdate { get; set; }
+
+    public string? HmiFilter { get; set; }
+    public bool HmiProbe { get; set; }
+
+    /// <summary>Compile each PLC's software before exporting it. The project is never saved.</summary>
+    public bool Compile { get; set; }
+
+    /// <summary>Leave out cross references, even when the export mode includes them.</summary>
+    public bool SkipReferences { get; set; }
+
+    /// <summary>Case-insensitive regex: blocks and UDTs whose name matches are not cross-referenced.</summary>
+    public string? ReferenceSkipPattern { get; set; }
+
+    /// <summary>
+    /// The export mode actually run: <see cref="ExportMode"/> without
+    /// <see cref="Enums.ExportMode.Reference"/> when <see cref="SkipReferences"/> is set.
+    /// </summary>
+    public ExportMode EffectiveExportMode =>
+        SkipReferences ? ExportMode & ~ExportMode.Reference : ExportMode;
 }

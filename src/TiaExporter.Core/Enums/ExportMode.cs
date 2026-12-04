@@ -12,5 +12,6 @@ public enum ExportMode
     Udt = 8,
     WatchTable = 16,
     Reference = 32,
-    All = Hardware | Block | Tag | Udt | WatchTable | Reference
+    Hmi = 64,
+    All = Hardware | Block | Tag | Udt | WatchTable | Reference | Hmi
 }

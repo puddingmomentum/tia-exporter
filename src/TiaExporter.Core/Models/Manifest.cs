@@ -11,4 +11,6 @@ public sealed class Manifest
     public List<string> Plcs { get; set; } = [];
     public ExportResult? HardwareExport { get; set; }
     public List<PlcExport> PlcExports { get; set; } = [];
+    public List<string> Hmis { get; set; } = [];
+    public List<HmiExport> HmiExports { get; set; } = [];
 }

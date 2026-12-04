@@ -6,6 +6,7 @@ using System.Threading;
 using Newtonsoft.Json;
 using Serilog;
 using Siemens.Engineering;
+using Siemens.Engineering.Compiler;
 using Siemens.Engineering.SW;
 using TiaExporter.Core;
 using TiaExporter.Core.Enums;
@@ -14,6 +15,7 @@ using TiaExporter.Core.Helpers;
 using TiaExporter.Core.Interfaces;
 using TiaExporter.Core.Models;
 using TiaExporter.Openness.Access;
+using TiaExporter.Openness.Helpers;
 using CoreExportOptions = TiaExporter.Core.Models.ExportOptions;
 
 namespace TiaExporter.Openness.Exporters;
@@ -34,6 +36,7 @@ public sealed class ProjectExporter : IProjectExporter
     private readonly IWatchTableExporter _watchTableExporter;
     private readonly ICrossReferenceExporter _crossReferenceExporter;
     private readonly IHardwareExporter _hardwareExporter;
+    private readonly IHmiExporter _hmiExporter;
     private readonly PlcSoftwareHolder _plcHolder;
     private readonly ProjectHolder _projectHolder;
 
@@ -44,6 +47,7 @@ public sealed class ProjectExporter : IProjectExporter
         IWatchTableExporter watchTableExporter,
         ICrossReferenceExporter crossReferenceExporter,
         IHardwareExporter hardwareExporter,
+        IHmiExporter hmiExporter,
         PlcSoftwareHolder plcHolder,
         ProjectHolder projectHolder)
     {
@@ -53,6 +57,7 @@ public sealed class ProjectExporter : IProjectExporter
         _watchTableExporter = watchTableExporter ?? throw new ArgumentNullException(nameof(watchTableExporter));
         _crossReferenceExporter = crossReferenceExporter ?? throw new ArgumentNullException(nameof(crossReferenceExporter));
         _hardwareExporter = hardwareExporter ?? throw new ArgumentNullException(nameof(hardwareExporter));
+        _hmiExporter = hmiExporter ?? throw new ArgumentNullException(nameof(hmiExporter));
         _plcHolder = plcHolder ?? throw new ArgumentNullException(nameof(plcHolder));
         _projectHolder = projectHolder ?? throw new ArgumentNullException(nameof(projectHolder));
     }
@@ -104,7 +109,11 @@ public sealed class ProjectExporter : IProjectExporter
             var projectOutputDir = Path.Combine(options.OutputDirectory, project.Project.ProjectName);
             Directory.CreateDirectory(projectOutputDir);
 
-            var mode = options.ExportMode;
+            var mode = options.EffectiveExportMode;
+            if (options.SkipReferences && options.ExportMode.HasFlag(ExportMode.Reference))
+                Log.Information("Cross references skipped (--skip-references)");
+
+            var referenceSkipFilter = NameFilter.Create(options.ReferenceSkipPattern);
 
             var hardwareResult = default(ExportResult);
             if (mode.HasFlag(ExportMode.Hardware))
@@ -146,6 +155,12 @@ public sealed class ProjectExporter : IProjectExporter
                 Directory.CreateDirectory(plcOutputDir);
 
                 Log.Information("Exporting PLC: {Name}", plcName);
+
+                if (options.Compile)
+                {
+                    CompilePlc(plcName, plcSoftware);
+                    if (ct.IsCancellationRequested) return;
+                }
 
                 var plcExport = new PlcExport { PlcName = plcName };
 
@@ -280,7 +295,7 @@ public sealed class ProjectExporter : IProjectExporter
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        plcExport.Results.Add(_crossReferenceExporter.Export(plcContext, refDir));
+                        plcExport.Results.Add(_crossReferenceExporter.Export(plcContext, refDir, referenceSkipFilter));
                         sw.Stop();
                         Log.Information("Cross reference export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
@@ -295,6 +310,36 @@ public sealed class ProjectExporter : IProjectExporter
                 plcExports.Add(plcExport);
             }
 
+            // Export classic WinCC HMIs (Comfort/Advanced)
+            if (ct.IsCancellationRequested) return;
+            var hmiExports = new List<HmiExport>();
+            if (mode.HasFlag(ExportMode.Hmi))
+            {
+                var hmiOpts = new HmiExportOptions(
+                    projectOutputDir,
+                    options.HmiFilter,
+                    options.HmiProbe,
+                    options.IncrementalUpdate);
+
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    hmiExports.AddRange(_hmiExporter.Export(hmiOpts, ct));
+                    sw.Stop();
+                    Log.Information("HMI export for project {Name} took {Ms}ms", project.Project.ProjectName, sw.ElapsedMilliseconds);
+                }
+                catch (Exception ex)
+                {
+                    hmiExports.Add(new HmiExport
+                    {
+                        HmiName = options.HmiFilter ?? string.Empty,
+                        Results = [new ExportResult { ExportType = "hmi", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1, Note = ex.Message }]
+                    });
+                    Log.Error(ex, "HMI export failed for project {Name}", project.Project.ProjectName);
+                    if (ct.IsCancellationRequested) return;
+                }
+            }
+
             // Write manifest directly in project folder
             var manifest = new Manifest
             {
@@ -304,7 +349,9 @@ public sealed class ProjectExporter : IProjectExporter
                 ExporterVersion = "1.0.0",
                 Plcs = plcs.Select(p => p.Name).ToList(),
                 HardwareExport = hardwareResult,
-                PlcExports = plcExports
+                PlcExports = plcExports,
+                Hmis = hmiExports.Where(h => h.HmiName.Length > 0).Select(h => h.HmiName).ToList(),
+                HmiExports = hmiExports
             };
             var manifestJson = JsonConvert.SerializeObject(manifest, Formatting.Indented);
             File.WriteAllText(Path.Combine(projectOutputDir, "manifest.json"), manifestJson);
@@ -316,6 +363,43 @@ public sealed class ProjectExporter : IProjectExporter
             // Clean up holders
             _plcHolder.PlcSoftware = null;
             _projectHolder.Project = null;
+        }
+    }
+
+    /// <summary>
+    /// Compiles the PLC software so that inconsistent blocks can be exported.
+    /// A failed compile is logged and the export carries on. The project is never saved.
+    /// </summary>
+    private static void CompilePlc(string plcName, PlcSoftware plcSoftware)
+    {
+        try
+        {
+            var compilable = plcSoftware.GetService<ICompilable>();
+            if (compilable == null)
+            {
+                Log.Warning("PLC {Name} cannot be compiled (no compile service). Exporting without compiling.", plcName);
+                return;
+            }
+
+            Log.Information("Compiling PLC {Name}", plcName);
+            var sw = Stopwatch.StartNew();
+            var result = compilable.Compile();
+            sw.Stop();
+
+            var level = result.State switch
+            {
+                CompilerResultState.Error => Serilog.Events.LogEventLevel.Error,
+                CompilerResultState.Warning => Serilog.Events.LogEventLevel.Warning,
+                _ => Serilog.Events.LogEventLevel.Information
+            };
+            Log.Write(level, "Compile of PLC {Name}: State={State}, Errors={ErrorCount}, Warnings={WarningCount}, took {Ms}ms",
+                plcName, result.State, result.ErrorCount, result.WarningCount, sw.ElapsedMilliseconds);
+
+            ResultMessageLogger.LogCompilerResult(result, $"Compile {plcName}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Compile failed for PLC {Name}. Exporting without compiling.", plcName);
         }
     }
 }

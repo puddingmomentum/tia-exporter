@@ -8,8 +8,8 @@ public class ExportModeTests
     [Fact]
     public void All_ShouldIncludeAllIndividualModes()
     {
-        var all = ExportMode.Block | ExportMode.Tag | ExportMode.Udt
-            | ExportMode.WatchTable | ExportMode.Reference;
+        var all = ExportMode.Hardware | ExportMode.Block | ExportMode.Tag | ExportMode.Udt
+            | ExportMode.WatchTable | ExportMode.Reference | ExportMode.Hmi;
 
         Assert.Equal(ExportMode.All, all);
     }
@@ -27,6 +27,8 @@ public class ExportModeTests
     [InlineData(ExportMode.Udt)]
     [InlineData(ExportMode.WatchTable)]
     [InlineData(ExportMode.Reference)]
+    [InlineData(ExportMode.Hardware)]
+    [InlineData(ExportMode.Hmi)]
     public void IndividualModes_ShouldBeIncludedInAll(ExportMode mode)
     {
         Assert.True(ExportMode.All.HasFlag(mode));

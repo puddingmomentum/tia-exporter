@@ -5,7 +5,7 @@ A command-line tool that exports content from **Siemens TIA Portal** projects us
 ## Features
 
 - **Batch export** — scan a directory for TIA Portal project files (`.ap17`-`.ap20`, `.zap17`-`.zap20`) and export them all
-- **Multiple export modes** — hardware, blocks, tag tables, UDTs, watch tables, cross-references, or any combination
+- **Multiple export modes** — hardware, blocks, tag tables, UDTs, watch tables, cross-references, WinCC Comfort/Advanced HMIs, or any combination
 - **Parallel processing** — configurable worker count for concurrent project export
 - **Flexible output formats** — SimaticML, ExternalSource (SCL/AWL/DB), SimaticSD
 - **Folder structure** — optionally preserve the original TIA Portal group hierarchy
@@ -44,11 +44,18 @@ Options:
   --portal-mode <MODE>    WithoutUserInterface (default) or WithUserInterface
   --keep-folder-structure  Preserve TIA Portal group hierarchy in output
   --incremental-update     Do not delete other export types' output; only overwrite matching types
-  --export-mode <MODE>    Comma-separated: hardware, block, tag, udt, watchtable, reference, all (default)
+  --export-mode <MODE>    Comma-separated: hardware, block, tag, udt, watchtable, reference, hmi, all (default)
   --max-workers <N>       Maximum parallel workers (default: auto)
   --project-filter <REGEX> Regex filter for project names
   --umac-user <USER>      UMAC local user name
   --umac-password <PASS>  UMAC local user password
+  --compile               Compile each PLC before exporting it (the project is not saved)
+  --skip-references       Skip the cross reference export, even with --export-mode all
+  --reference-skip <REGEX> Blocks and UDTs whose name matches (case-insensitive) are not cross-referenced
+
+HMI options:
+  --hmi-filter <NAME>     Export only the HMI whose device or HMI name matches
+  --hmi-probe             Also write hmi-probe.txt listing each HMI's Openness members
 
 Block format options:
   --scl-format <FORMAT>     ExternalSource (default), SimaticML, SimaticSD
@@ -99,6 +106,12 @@ outdir/
       udts/                   (*.xml, *.udt)
       watchtables/            (*.xml)
       references/             (*.json)
+    <HmiName>/
+      screens/                (*.xml, screen folders as sub-directories)
+      templates/  popups/  slideins/  globalscreen/  overview/
+      tagtables/              (*.xml)
+      vbscripts/              (*.xml, plus *.vbs with the plain script code)
+      textlists/  graphiclists/  cycles/  connections/
 ```
 
 With `--keep-folder-structure`, the TIA Portal group hierarchy is preserved as nested directories inside each block type folder.
@@ -131,9 +144,51 @@ Each project folder contains a `manifest.json` with export metadata and per-PLC,
         { "ExportType": "references", "ExportTime": "...", "SuccessCount": 38, "FailureCount": 0 }
       ]
     }
+  ],
+  "Hmis": ["HMI_1"],
+  "HmiExports": [
+    {
+      "HmiName": "HMI_1",
+      "DeviceName": "HMI_RT_1",
+      "Results": [
+        { "ExportType": "screens", "ExportTime": "...", "SuccessCount": 24, "FailureCount": 0 },
+        { "ExportType": "tagtables", "ExportTime": "...", "SuccessCount": 6, "FailureCount": 0 },
+        { "ExportType": "alarms", "ExportTime": "...", "SuccessCount": 0, "FailureCount": 0, "Note": "HMI alarms ... are not exportable through Openness for WinCC Comfort. ..." }
+      ]
+    }
   ]
 }
 ```
+
+## HMI export (WinCC Comfort/Advanced)
+
+`--export-mode hmi` exports every classic WinCC HMI (`HmiTarget`) in the project as SimaticML XML. HMIs inside device groups are found too. WinCC Unified is not handled.
+
+The HMI folders are reached by reflection rather than compiled against, so a member that is missing or renamed in the installed TIA Portal version is skipped and noted in the manifest instead of failing the build. Any other `HmiTarget` member that holds exportable objects is exported as well, under a folder named after the member, with the note "Found by discovery". If something comes back empty, run once with `--hmi-probe` and check `hmi-probe.txt` in the HMI folder for the real member names.
+
+Objects without a name, such as slide-ins, are saved under their type, e.g. `ScreenSlidein_Right.xml`. If two objects of the same kind would get the same file name, a number is added (`_2`, `_3`, ...) so that none is overwritten.
+
+Not exportable through Openness for Comfort, so use the editors' own Excel export instead:
+
+- HMI alarms (discrete, analog, alarm classes, alarm groups). The manifest has an `alarms` entry saying so.
+- Recipes, data logs, alarm logs, user administration and scheduled tasks.
+
+## Compiling before export
+
+TIA Portal refuses to export blocks and PLC data types that are inconsistent (for example "Inconsistent blocks and PLC data types (UDT) cannot be exported"). `--compile` compiles each PLC's software before exporting it and logs the result, with every compiler error and warning and the block it belongs to. A failed compile is logged and the export carries on. The project is never saved, so the compile does not change the project file.
+
+## Speeding up cross references
+
+Cross references are usually the slow part of an export: TIA Portal has to be queried once per block and UDT, and a few large objects can take most of the time. The log lists every object that takes 10 s or more, and the 5 slowest per PLC at the end.
+
+- `--skip-references` leaves cross references out completely, even with `--export-mode all`.
+- `--reference-skip <REGEX>` keeps cross references but skips the blocks and UDTs whose name matches, for example:
+
+```shell
+tia-export.exe --indir D:\Projects --outdir D:\Exports --reference-skip "^UserDiag_"
+```
+
+In one project, `UserDiag_DiagnosticsData` and `UserDiag_typeIOSystem` took about 44 of the 54 cross reference minutes, and `--reference-skip "^UserDiag_"` brought the whole export down from 64 to 11 minutes. Skipped objects have no file in `references/`.
 
 ## Use with --incremental-update
 

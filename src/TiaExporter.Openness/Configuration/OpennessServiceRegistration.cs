@@ -21,6 +21,7 @@ public static class OpennessServiceRegistration
         services.AddSingleton<IUdtExporter, UdtExporter>();
         services.AddSingleton<IWatchTableExporter, WatchTableExporter>();
         services.AddSingleton<ICrossReferenceExporter, CrossReferenceExporter>();
+        services.AddSingleton<IHmiExporter, HmiExporter>();
 
         return services;
     }

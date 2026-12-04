@@ -52,7 +52,12 @@ public static class Program
             var maxWorkersOption = app.Option("--max-workers <N>", "Maximum number of parallel workers", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
             var projectFilterOption = app.Option("--project-filter <REGEX>", "Regex filter for project names", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
             var incrementalUpdateOption = app.Option("--incremental-update", "Incremental update mode: don't delete existing output, only overwrite", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
-            var exportModeOption = app.Option("--export-mode <MODE>", "Export mode(s): comma-separated (e.g. block,tag) or single value. Options: hardware, block, tag, udt, watchtable, reference, all (default)", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
+            var hmiFilterOption = app.Option("--hmi-filter <NAME>", "Export only the HMI whose device or HMI name matches", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
+            var hmiProbeOption = app.Option("--hmi-probe", "Also write hmi-probe.txt listing each HMI's Openness members", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
+            var compileOption = app.Option("--compile", "Compile each PLC before exporting it (the project is not saved)", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
+            var skipReferencesOption = app.Option("--skip-references", "Skip the cross reference export, even when the export mode includes it", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
+            var referenceSkipOption = app.Option("--reference-skip <REGEX>", "Regex (case-insensitive): blocks and UDTs whose name matches are not cross-referenced", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
+            var exportModeOption = app.Option("--export-mode <MODE>", "Export mode(s): comma-separated (e.g. block,tag) or single value. Options: hardware, block, tag, udt, watchtable, reference, hmi, all (default)", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
 
             app.OnExecute(() =>
             {
@@ -80,6 +85,7 @@ public static class Program
                 if (!TryParseExportModeOption(exportModeOption, out ExportMode? exportMode)) return ExitCodes.InvalidArguments;
                 if (!ValidateLogLevelOption(loglevelOption)) return ExitCodes.InvalidArguments;
                 if (!TryParseIntOption(maxWorkersOption, "max-workers", out int? maxWorkers)) return ExitCodes.InvalidArguments;
+                if (!ValidateRegexOption(referenceSkipOption, "reference-skip")) return ExitCodes.InvalidArguments;
 
                 // Reconfigure logging with file sink if specified
                 if (logfileOption.HasValue() || loglevelOption.HasValue())
@@ -106,7 +112,12 @@ public static class Program
                     MaxWorkers = maxWorkers,
                     ProjectFilter = projectFilterOption.Value(),
                     ExportMode = exportMode ?? ExportMode.All,
-                    IncrementalUpdate = incrementalUpdateOption.HasValue()
+                    IncrementalUpdate = incrementalUpdateOption.HasValue(),
+                    HmiFilter = hmiFilterOption.Value(),
+                    HmiProbe = hmiProbeOption.HasValue(),
+                    Compile = compileOption.HasValue(),
+                    SkipReferences = skipReferencesOption.HasValue(),
+                    ReferenceSkipPattern = referenceSkipOption.Value()
                 };
 
                 var services = new ServiceCollection();
@@ -227,6 +238,21 @@ public static class Program
 
         Log.Fatal("Invalid value for --{Option}: '{Value}'. Must be a positive integer.",
             name, option.Value());
+        return false;
+    }
+
+    private static bool ValidateRegexOption(
+        McMaster.Extensions.CommandLineUtils.CommandOption option,
+        string name)
+    {
+        if (!option.HasValue())
+            return true;
+
+        if (NameFilter.TryValidate(option.Value(), out var error))
+            return true;
+
+        Log.Fatal("Invalid value for --{Option}: '{Value}'. Not a valid regular expression: {Error}",
+            name, option.Value(), error);
         return false;
     }
 
