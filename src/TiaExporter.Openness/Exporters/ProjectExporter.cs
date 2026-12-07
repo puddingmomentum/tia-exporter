@@ -284,6 +284,7 @@ public sealed class ProjectExporter : IProjectExporter
                 if (mode.HasFlag(ExportMode.Reference))
                 {
                     var refDir = Path.Combine(plcOutputDir, "references");
+                    var previousRefs = GetPreviousReferences(options, project.Project.ProjectName, plcName, refDir);
                     if (options.IncrementalUpdate && Directory.Exists(refDir))
                     {
                         Directory.Delete(refDir, recursive: true);
@@ -295,7 +296,7 @@ public sealed class ProjectExporter : IProjectExporter
                     try
                     {
                         var sw = Stopwatch.StartNew();
-                        plcExport.Results.Add(_crossReferenceExporter.Export(plcContext, refDir, referenceSkipFilter));
+                        plcExport.Results.Add(_crossReferenceExporter.Export(plcContext, refDir, referenceSkipFilter, previousRefs));
                         sw.Stop();
                         Log.Information("Cross reference export for PLC {Name} took {Ms}ms", plcName, sw.ElapsedMilliseconds);
                     }
@@ -304,6 +305,10 @@ public sealed class ProjectExporter : IProjectExporter
                         plcExport.Results.Add(new ExportResult { ExportType = "references", ExportTime = DateTime.UtcNow.ToString("O"), SuccessCount = 0, FailureCount = 1 });
                         Log.Error(ex, "Cross reference export failed for PLC {Name}", plcName);
                         if (ct.IsCancellationRequested) return;
+                    }
+                    finally
+                    {
+                        DeleteMovedPreviousReferences(refDir);
                     }
                 }
 
@@ -363,6 +368,51 @@ public sealed class ProjectExporter : IProjectExporter
             // Clean up holders
             _plcHolder.PlcSoftware = null;
             _projectHolder.Project = null;
+        }
+    }
+
+    private const string MovedPreviousSuffix = ".previous";
+
+    /// <summary>
+    /// The previous export's references of this PLC (--previous-export), or null.
+    /// When the previous export is the output folder itself (--incremental-update),
+    /// its references and index are moved aside first, so they survive the clean-up
+    /// of references/ and the new index.
+    /// </summary>
+    private static PreviousReferenceExport? GetPreviousReferences(CoreExportOptions options, string projectName, string plcName, string refDir)
+    {
+        if (string.IsNullOrEmpty(options.PreviousExportDirectory))
+            return null;
+
+        var previousPlcDir = Path.Combine(options.PreviousExportDirectory, projectName, plcName);
+        var previousRefDir = Path.Combine(previousPlcDir, "references");
+        var previousIndex = Path.Combine(previousPlcDir, ReferenceIndex.FileName);
+
+        if (!string.Equals(Path.GetFullPath(previousRefDir), Path.GetFullPath(refDir), StringComparison.OrdinalIgnoreCase))
+            return new PreviousReferenceExport(previousRefDir, previousIndex);
+
+        var moved = refDir + MovedPreviousSuffix;
+        DeleteMovedPreviousReferences(refDir);
+        if (!Directory.Exists(refDir) || !File.Exists(previousIndex))
+            return new PreviousReferenceExport(previousRefDir, previousIndex);
+
+        Directory.Move(refDir, moved);
+        var movedIndex = Path.Combine(moved, ReferenceIndex.FileName);
+        File.Move(previousIndex, movedIndex);
+        return new PreviousReferenceExport(moved, movedIndex);
+    }
+
+    private static void DeleteMovedPreviousReferences(string refDir)
+    {
+        var moved = refDir + MovedPreviousSuffix;
+        try
+        {
+            if (Directory.Exists(moved))
+                Directory.Delete(moved, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not delete {Path}", moved);
         }
     }
 

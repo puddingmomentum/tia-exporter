@@ -57,6 +57,7 @@ public static class Program
             var compileOption = app.Option("--compile", "Compile each PLC before exporting it (the project is not saved)", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
             var skipReferencesOption = app.Option("--skip-references", "Skip the cross reference export, even when the export mode includes it", McMaster.Extensions.CommandLineUtils.CommandOptionType.NoValue);
             var referenceSkipOption = app.Option("--reference-skip <REGEX>", "Regex (case-insensitive): blocks and UDTs whose name matches are not cross-referenced", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
+            var previousExportOption = app.Option("--previous-export <PATH>", "Output folder of an earlier export: cross references are queried only for blocks and UDTs that changed since, the rest are copied", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
             var exportModeOption = app.Option("--export-mode <MODE>", "Export mode(s): comma-separated (e.g. block,tag) or single value. Options: hardware, block, tag, udt, watchtable, reference, hmi, all (default)", McMaster.Extensions.CommandLineUtils.CommandOptionType.SingleValue);
 
             app.OnExecute(() =>
@@ -86,6 +87,23 @@ public static class Program
                 if (!ValidateLogLevelOption(loglevelOption)) return ExitCodes.InvalidArguments;
                 if (!TryParseIntOption(maxWorkersOption, "max-workers", out int? maxWorkers)) return ExitCodes.InvalidArguments;
                 if (!ValidateRegexOption(referenceSkipOption, "reference-skip")) return ExitCodes.InvalidArguments;
+
+                string? previousExport = null;
+                if (previousExportOption.HasValue())
+                {
+                    previousExport = ResolvePath(previousExportOption.Value()!);
+                    if (!Directory.Exists(previousExport))
+                    {
+                        Log.Fatal("--previous-export folder does not exist: {Path}", previousExport);
+                        return ExitCodes.InvalidArguments;
+                    }
+                    if (!incrementalUpdateOption.HasValue()
+                        && string.Equals(TrimSeparators(previousExport), TrimSeparators(ResolvePath(outdirOption.Value()!)), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Log.Fatal("--previous-export is the same folder as --outdir, which is cleared before the export. Add --incremental-update or export to another folder.");
+                        return ExitCodes.InvalidArguments;
+                    }
+                }
 
                 // Reconfigure logging with file sink if specified
                 if (logfileOption.HasValue() || loglevelOption.HasValue())
@@ -117,7 +135,8 @@ public static class Program
                     HmiProbe = hmiProbeOption.HasValue(),
                     Compile = compileOption.HasValue(),
                     SkipReferences = skipReferencesOption.HasValue(),
-                    ReferenceSkipPattern = referenceSkipOption.Value()
+                    ReferenceSkipPattern = referenceSkipOption.Value(),
+                    PreviousExportDirectory = previousExport
                 };
 
                 var services = new ServiceCollection();
@@ -263,5 +282,10 @@ public static class Program
     private static string ResolvePath(string path)
     {
         return Path.GetFullPath(path);
+    }
+
+    private static string TrimSeparators(string path)
+    {
+        return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 }

@@ -38,6 +38,12 @@ public sealed class ExportOptions
     public string? ReferenceSkipPattern { get; set; }
 
     /// <summary>
+    /// Output folder of an earlier export (--previous-export). Cross references are queried again
+    /// only for blocks and UDTs that may have changed since; the rest are copied from there.
+    /// </summary>
+    public string? PreviousExportDirectory { get; set; }
+
+    /// <summary>
     /// The export mode actually run: <see cref="ExportMode"/> without
     /// <see cref="Enums.ExportMode.Reference"/> when <see cref="SkipReferences"/> is set.
     /// </summary>

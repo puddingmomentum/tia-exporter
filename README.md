@@ -52,6 +52,7 @@ Options:
   --compile               Compile each PLC before exporting it (the project is not saved)
   --skip-references       Skip the cross reference export, even with --export-mode all
   --reference-skip <REGEX> Blocks and UDTs whose name matches (case-insensitive) are not cross-referenced
+  --previous-export <PATH> Earlier export folder: re-query cross references only for what changed since
 
 HMI options:
   --hmi-filter <NAME>     Export only the HMI whose device or HMI name matches
@@ -106,6 +107,7 @@ outdir/
       udts/                   (*.xml, *.udt)
       watchtables/            (*.xml)
       references/             (*.json)
+      references-index.json   (state used by --previous-export)
     <HmiName>/
       screens/                (*.xml, screen folders as sub-directories)
       templates/  popups/  slideins/  globalscreen/  overview/
@@ -189,6 +191,20 @@ tia-export.exe --indir D:\Projects --outdir D:\Exports --reference-skip "^UserDi
 ```
 
 In one project, `UserDiag_DiagnosticsData` and `UserDiag_typeIOSystem` took about 44 of the 54 cross reference minutes, and `--reference-skip "^UserDiag_"` brought the whole export down from 64 to 11 minutes. Skipped objects have no file in `references/`.
+
+### Incremental cross references
+
+`--previous-export <PATH>` points at the `--outdir` of an earlier export of the same project. Cross references are then queried only for the blocks and UDTs whose references may have changed since, and the other files are copied from the earlier export:
+
+```shell
+tia-export.exe --indir D:\Projects --outdir D:\Exports\today --previous-export D:\Exports\yesterday
+```
+
+Each export writes `<PlcName>/references-index.json` with the modified date, folder and number of every block, UDT and tag table. A block or UDT is queried again when it is new or changed, when its earlier query failed, when an object listed in its earlier file changed, was renamed or was deleted, or when a tag table changed and its earlier file lists tags. An export without an index (for example one made with an older version) gives a full cross reference export, which then writes the index.
+
+The previous export can be the output folder itself when `--incremental-update` is given. Without it the output folder is cleared first, so the tool refuses that combination.
+
+Changes that are not in blocks, UDTs or PLC tag tables, such as HMI tags or technology objects, are not detected. Run a full export (without `--previous-export`) now and then, or after such changes.
 
 ## Use with --incremental-update
 
